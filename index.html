@@ -687,7 +687,7 @@ body[data-view=chars] main>.charsview,body[data-view=char] main>.charview{displa
 <div class="bgimg"></div><div class="bgshade"></div><div class="embers" id="embers"></div>
 <div class="app">
   <header>
-    <div class="brand" id="brand" title="Нүүр"><img src="logo-sm.webp" alt=""><span>Зохиолын <b>өрөө</b></span></div>
+    <div class="brand" id="brand" title="Нүүр"><img src="logo-sm.webp" alt="" onerror="this.remove()"><span>Зохиолын <b>өрөө</b></span></div>
     <div class="hright">
       <button class="worldbtn" id="worldBtn" title="Бүх ертөнц"></button>
       <select class="np" id="novelSel" aria-label="Зохиол сонгох"></select>
@@ -754,7 +754,7 @@ body[data-view=chars] main>.charsview,body[data-view=char] main>.charview{displa
 
     <section class="pane chat glass">
       <div class="chathead" id="chatHead" style="position:relative">
-        <img src="logo-sm.webp" alt="">
+        <img src="logo-sm.webp" alt="" onerror="this.remove()">
         <div class="tt"><div id="chatTitle">Claude</div><small id="modelLbl">Opus 5.5 · ноорог дээр шууд бичнэ</small></div>
         <div class="seg" id="modeSeg" title="Загвар"><button data-m="opus">Opus 5.5</button><button data-m="fast">Хурдан</button></div>
         <button class="iconbtn hide-m" id="clearChatBtn" title="Чат цэвэрлэх"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
@@ -826,7 +826,7 @@ const FIELDS = [
 ];
 const PROP_KEYS = FIELDS.map(f=>f[0]);
 const S = { db:null, sample:null, novels:[], novelId:null, bible:{}, project:{}, knowledge:[], chapters:[], chapterId:null, chat:[],
-  unsub:{}, dirty:false, saving:false, savePending:false, busy:false, undo:{}, tab:'write' };
+  unsub:{}, dirty:false, lockCh:null, busy:false, undo:{}, tab:'write' };
 
 /* embers */
 (()=>{ const e=$('#embers'); for(let i=0;i<14;i++){ const p=document.createElement('i'); p.style.left=(Math.random()*110)+'%'; p.style.animationDuration=(14+Math.random()*18)+'s'; p.style.animationDelay=(-Math.random()*30)+'s'; p.style.transform=`scale(${.6+Math.random()})`; e.appendChild(p);} })();
@@ -876,7 +876,7 @@ function closeSheet(){ document.body.classList.remove('sheet'); }
 /* ---------- boot ---------- */
 (async () => {
   const loadTimer = setTimeout(()=>{ if(!S.novelsLoaded) showEmpty('Өгөгдөл ачаалж чадахгүй байна. Дараа дахин оролдоно уу.'); },10000);
-  if(!window.claude || !window.claude.use){ clearTimeout(loadTimer); showEmpty('Энэ хуудсыг claude.ai дээр нээнэ үү.'); return; }
+  if(!window.claude || !window.claude.use){ clearTimeout(loadTimer); showEmpty('Энэ хуудас зөвхөн claude.ai дотор ажилладаг. Бичвэрүүд чинь тэнд хадгалагддаг.'); return; }
   const [db, sample] = await Promise.all([claude.use('db'), claude.use('sample')]);
   S.db=db; S.sample=sample;
   if(!sample){ $('#quick').style.display='none'; $('#sendBtn').disabled=true; $('#chatIn').placeholder='Claude энэ харагдацад ажиллахгүй байна'; $('#aiFillBtn').style.display='none'; $('#closeChBtn').style.display='none'; }
@@ -907,8 +907,11 @@ function renderNovelSel(){
 }
 $('#novelSel').onchange = e => { if(S.novels.find(n=>n.id===e.target.value)){ selectNovel(e.target.value); go('home'); } };
 
+/* Ертөнц, хуудас солихын өмнө бүх нээлттэй засварыг хуучин байранд нь хадгална */
+function flushAll(){ if(S.dirty) flushSave(); if(S.memDirty) saveMem.flush(); if(saveInstr.dirty) saveInstr.flush(); if(S.noteDirty) saveNote(); }
 function selectNovel(id){
   if(S.novelId===id) return;
+  flushAll();
   ['bible','project','knowledge','chapters','chat','cover'].forEach(k=>{ S.unsub[k]&&S.unsub[k](); S.unsub[k]=null; });
   S.novelId=id; S.chapterId=null; S.chapters=[]; S.bible={}; S.project={}; S.knowledge=[]; S.chat=[];
   ls('lastNovel',id); renderNovelSel(); restoreEditor(); loadCover();
@@ -916,7 +919,7 @@ function selectNovel(id){
   S.unsub.project = nRef('/meta/project').onSnapshot(d=>{ S.project = d.exists ? d.data() : {}; const t=$('#pInstr'); if(document.activeElement!==t && !saveInstr.dirty) t.value=S.project.instructions||''; S.afterData(); }, e=>{});
   S.unsub.knowledge = S.db.collection(`novels/${id}/knowledge`).orderBy('createdAt').onSnapshot(s=>{ S.knowledge=s.docs.map(d=>({id:d.id,...d.data()})); renderK(); S.afterData(); }, e=>{});
   S.unsub.chapters = S.db.collection(`novels/${id}/chapters`).orderBy('num').onSnapshot(snap=>{
-    S.chapters = snap.docs.map(d=>({id:d.id,...d.data()}));
+    S.chapters = withPend(snap.docs.map(d=>({id:d.id,...d.data()})));
     S.afterData();
     if(!S.chapterId || !curCh()){
       const last = ls('lastCh_'+id);
@@ -930,7 +933,7 @@ function selectNovel(id){
 /* ---------- chapters ---------- */
 async function selectChapter(id){
   if(S.dirty) flushSave();
-  S.chapterId=id; ls('lastCh_'+S.novelId,id); S.dirty=false;
+  S.chapterId=id; ls('lastCh_'+S.novelId,id); S.dirty=false; $('#chatLive').innerHTML='';
   renderChList(); renderEditor();
   S.unsub.chat && S.unsub.chat(); S.chat=[]; renderChat();
   S.unsub.chat = nRef('/chats/'+id).onSnapshot(d=>{ S.chat = d.exists ? (d.data().messages||[]) : []; renderChat(); }, e=>{});
@@ -944,6 +947,7 @@ function renderEditor(fromSnap){
     if(ta && ta.value!==(c.text||'')){ ta.value=c.text||''; requestAnimationFrame(growEd); }
     if($('#chTitle').value!==(c.title||'')) $('#chTitle').value=c.title||'';
   }
+  if(ta) ta.readOnly=$('#chTitle').readOnly=S.lockCh===c.id;
   updateMeta();
   const canon=isCanon(c);
   $('#canonSeg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',(b.dataset.c==='1')===canon));
@@ -967,18 +971,42 @@ function bindEditor(){
 bindEditor();
 $('#chTitle').oninput = () => { S.dirty=true; clearTimeout(saveT); saveT=setTimeout(flushSave,1200); };
 
+/* Хадгалах дараалал: бүлэг бүрийн сүүлийн бичвэр баталгаажтал энд үлдэнэ.
+   Бүлэг, ертөнц солих, сүлжээ тасрах, хадгалж байх зуур бичих үед юу ч алга болохгүй. */
+const pend=new Map(); let draining=null, retryT;
+const pKey=(nid,id)=>nid+'/'+id;
+const withPend=list=>list.map(c=>{ const q=pend.get(pKey(S.novelId,c.id)); return q?{...c,text:q.text,title:q.title}:c; });
+function queueSave(nid,id,text,title){
+  pend.set(pKey(nid,id),{nid,id,text,title});
+  if(nid===S.novelId){ const c=S.chapters.find(x=>x.id===id); if(c){ c.text=text; c.title=title; } }
+  if(!draining) draining=drainSaves();
+  return draining;
+}
 async function flushSave(){
   clearTimeout(saveT);
-  if(!S.dirty || !S.chapterId || !$('#chText')) return;
-  if(S.saving){ S.savePending=true; return; }
-  S.saving=true; S.dirty=false;
-  const id=S.chapterId, text=$('#chText').value, title=$('#chTitle').value.trim();
-  try{ await nRef('/chapters/'+id).update({text, title, updatedAt:now()}); touchNovel(); }
-  catch(e){ S.dirty=true; toast(e.code==='quota_exceeded'?'Хадгалах зай дүүрсэн байна':'Хадгалж чадсангүй'); }
-  S.saving=false;
-  if(S.savePending){ S.savePending=false; if(S.dirty) flushSave(); }
+  if(S.dirty && S.chapterId && $('#chText')){ S.dirty=false; return queueSave(S.novelId,S.chapterId,$('#chText').value,$('#chTitle').value.trim()); }
+  if(!draining && pend.size) draining=drainSaves();
+  return draining;
 }
-const touchNovel = debounce(()=>{ nRef().update({updatedAt:now()}).catch(()=>{}); },4000);
+async function drainSaves(){
+  clearTimeout(retryT); const failed=new Set();
+  for(;;){
+    const next=[...pend].find(([,q])=>!failed.has(q)); if(!next) break;
+    const [k,q]=next;
+    try{
+      await S.db.doc(`novels/${q.nid}/chapters/${q.id}`).update({text:q.text,title:q.title,updatedAt:now()});
+      if(pend.get(k)===q) pend.delete(k);
+      touchNovel(q.nid);
+    }catch(e){
+      if(q.nid===S.novelId && S.novelsLoaded && !S.chapters.some(c=>c.id===q.id)){ pend.delete(k); continue; } // бүлэг устгагдсан
+      failed.add(q); toast(e.code==='quota_exceeded'?'Хадгалах зай дүүрсэн байна':'Хадгалж чадсангүй. Дахин оролдож байна');
+    }
+  }
+  draining=null;
+  if(pend.size) retryT=setTimeout(flushSave,5000);
+}
+window.addEventListener('online',()=>{ if(pend.size) flushSave(); });
+const touchNovel = debounce(nid=>{ if(nid||S.novelId) S.db.doc('novels/'+(nid||S.novelId)).update({updatedAt:now()}).catch(()=>{}); },4000);
 
 async function newChapter(canon){
   if(!S.novelId) return openNovelModal();
@@ -1017,6 +1045,7 @@ $('#copyAllBtn').onclick = async () => {
 };
 $('#undoBtn').onclick = () => {
   const c=curCh(); const st=S.undo[c?.id]; if(!st||!st.length) return;
+  if(S.lockCh===c.id) return toast('Claude бичиж дуустал түр хүлээнэ үү');
   const prev=st.pop(); $('#chText').value=prev.text; $('#chTitle').value=prev.title; growEd();
   S.dirty=true; flushSave(); renderEditor(true); toast('Буцаалаа');
 };
@@ -1219,10 +1248,10 @@ function buildMessages(history, userText, c){
   msgs.push({role:'user',content:`${projectPreamble()}\n\n${chapterContext(c)}\n${RULES}\n\n# ХЭРЭГЛЭГЧИЙН МЕССЕЖ\n${userText}`});
   return msgs;
 }
-async function saveChat(){
-  const id=S.chapterId; if(!id) return;
-  const msgs=S.chat.slice(-60).map(m=>({...m,content:String(m.content||'').slice(0,6000)}));
-  try{ await nRef('/chats/'+id).set({messages:msgs,updatedAt:now()}); }catch(e){ toast('Чат хадгалж чадсангүй'); }
+async function saveChat(nid=S.novelId,id=S.chapterId,list=S.chat){
+  if(!id) return;
+  const msgs=list.slice(-60).map(m=>({...m,content:String(m.content||'').slice(0,6000)}));
+  try{ await S.db.doc(`novels/${nid}/chats/${id}`).set({messages:msgs,updatedAt:now()}); }catch(e){ toast('Чат хадгалж чадсангүй'); }
 }
 
 function setBusy(b){
@@ -1236,26 +1265,30 @@ async function sendChat(text){
   if(S.dirty) await flushSave();
   setBusy(true); $('#chatIn').value=''; $('#chatIn').style.height='';
   openSheet();
-  const chId=c.id, history=S.chat.slice();
+  const chId=c.id, nid=S.novelId, history=S.chat.slice();
   const ta=$('#chText');
-  const base={text:ta.value,title:$('#chTitle').value};
+  const here=()=>S.novelId===nid && S.chapterId===chId;
+  const sent={text:ta.value,title:$('#chTitle').value};
+  // Claude ноорогт хүрэх мөч хүртэл та үргэлжлүүлэн бичиж болно: тэр мөчийн бичвэр дээр нэмнэ
+  let base=null; const grab=()=>{ if(!base){ const q=pend.get(pKey(nid,chId)), r=S.novelId===nid&&S.chapters.find(x=>x.id===chId);
+    base = here() ? {text:ta.value,title:$('#chTitle').value} : q ? {text:q.text,title:q.title} : r ? {text:r.text||'',title:r.title||''} : sent; } return base; };
   let touched=false;
   const live=$('#chatLive'); let out='';
-  S.chat=[...S.chat,{role:'user',content:text,ts:now()}]; S.followChat=true; renderChat();
+  const asked={role:'user',content:text,ts:now()}; S.chat=[...S.chat,asked]; S.followChat=true; renderChat(); saveChat(nid,chId,[...history,asked]);
   S.streamingEd=false;
 
   // live-apply APPEND blocks into the draft while Claude writes
   const applyLive=()=>{
-    if(S.chapterId!==chId) return;
+    if(!here()) return;
     const ops=parseOps(out); const app=ops.filter(o=>o.type==='APPEND').map(o=>o.body).filter(Boolean).join('\n\n');
     if(!app) return;
-    if(!touched){ touched=true; (S.undo[chId] ||= []).push(base); if(S.undo[chId].length>20) S.undo[chId].shift(); }
+    if(!touched){ touched=true; grab(); S.lockCh=chId; ta.readOnly=$('#chTitle').readOnly=true; clearTimeout(saveT); (S.undo[chId] ||= []).push(base); if(S.undo[chId].length>20) S.undo[chId].shift(); }
     if(!S.streamingEd){ S.streamingEd=true; S.followEd=true; if(mobile()) closeSheet(); }
     ta.value = base.text.replace(/\s+$/,'') + (base.text.trim()?'\n\n':'') + app;
     growEd(); if(S.followEd) edToBottom(); updateMeta();
     $('#modelLbl').innerHTML = `<span class="writing"></span>Бичиж байна · ${words(app)} үг`;
   };
-  let raf=0; const paint=()=>{ if(raf) return; raf=requestAnimationFrame(()=>{ raf=0;
+  let raf=0; const paint=()=>{ if(raf) return; raf=requestAnimationFrame(()=>{ raf=0; if(!here()) return;
     live.innerHTML = out ? renderMsg({role:'assistant',content:out}) : '<div class="msg assistant"><div class="who">CLAUDE</div><span class="dots">Бодож байна</span></div>';
     applyLive(); scrollChat(); }); };
   paint();
@@ -1269,11 +1302,11 @@ async function sendChat(text){
   }catch(e){
     err=e; out=e.text||'';
   }
-  cancelAnimationFrame(raf); raf=0; live.innerHTML='';
+  cancelAnimationFrame(raf); raf=0; if(here()) live.innerHTML=''; S.lockCh=null; ta.readOnly=$('#chTitle').readOnly=false;
   const wasStreaming=S.streamingEd; S.streamingEd=false; $('#followBtn').classList.remove('on'); setMode(MODE);
-  if(S.chapterId===chId){
+  if(S.novelId!==nid || S.chapters.some(x=>x.id===chId)){
     // final apply: appends + edits
-    const ops=parseOps(out); const log=[]; let v=base.text, title=base.title;
+    grab(); const ops=parseOps(out); const log=[]; let v=base.text, title=base.title;
     const app=ops.filter(o=>o.type==='APPEND'&&o.body).map(o=>o.body).join('\n\n');
     const rw=ops.filter(o=>o.type==='REWRITE'&&o.body&&o.closed).pop();
     if(rw) v=rw.body;
@@ -1288,11 +1321,12 @@ async function sendChat(text){
     }
     const t=ops.filter(o=>o.type==='TITLE'&&o.body&&o.closed).pop(); if(t) title=t.body.split('\n')[0];
     if(v!==base.text || title!==base.title){
-      autoVersion(chId,base,'Claude засахаас өмнө');
+      autoVersion(chId,base,'Claude засахаас өмнө',nid);
       if(!touched){ (S.undo[chId] ||= []).push(base); if(S.undo[chId].length>20) S.undo[chId].shift(); }
-      ta.value=v; $('#chTitle').value=title; S.dirty=true; growEd(); if(wasStreaming && S.followEd) edToBottom(); updateMeta();
-      ta.classList.remove('flash'); void ta.offsetWidth; ta.classList.add('flash');
-    } else if(touched){ ta.value=base.text; }
+      if(here()){ ta.value=v; $('#chTitle').value=title; S.dirty=true; growEd(); if(wasStreaming && S.followEd) edToBottom(); updateMeta();
+        ta.classList.remove('flash'); void ta.offsetWidth; ta.classList.add('flash'); }
+      else await queueSave(nid,chId,v,title);
+    } else if(touched && here()){ ta.value=base.text; }
     log.push(...opsSummary(ops));
     if(failed) log.push(`${failed} засвар олдсонгүй`);
     let msg={role:'assistant',content:out,ts:now()};
@@ -1304,8 +1338,8 @@ async function sendChat(text){
       msg.content=(out?out+'\n\n':'')+'⚠ '+why; msg.error=true;
     } else if(err){ msg.content=(out?out+'\n\n':'')+'_(зогсоосон)_'; }
     if(!msg.content.trim()) msg.content='…';
-    S.chat=[...S.chat,msg]; renderChat(); await saveChat();
-    if(S.dirty) await flushSave(); renderEditor(true);
+    if(here()){ S.chat=[...S.chat,msg]; renderChat(); await saveChat(); if(S.dirty) await flushSave(); renderEditor(true); }
+    else await saveChat(nid,chId,[...history,asked,msg]);
     if(log.length && !failed) toast('Claude ноорог засав — ↶ Буцаах боломжтой');
     if(failed) toast('Зарим засвар ноорогт олдсонгүй');
   }
@@ -1403,6 +1437,7 @@ function renderMenu(){
     <button data-a="canon">${ic('book')}${$('#closeChBtn').textContent}</button>
     <button data-a="ver-save">${ic('save')}Хувилбар хадгалах</button>
     <button data-a="ver-list">${ic('clock')}Хувилбарын түүх</button>
+    <button data-a="trash">${ic('trash')}Устгасан бүлгүүд</button>
     <button data-a="copy">${ic('copy')}Canon-г бүтнээр хуулах</button>
     <hr><div class="mlbl">Фонт</div>${seg('font',[['serif','Serif'],['sans','Sans'],['mono','Mono']])}
     <div class="mlbl">Хэмжээ</div>${seg('size',[['s','Жижиг'],['m','Дунд'],['l','Том']])}
@@ -1412,7 +1447,7 @@ function renderMenu(){
 }
 $('#moreBtn').onclick=e=>{ e.stopPropagation(); const m=$('#moreMenu'); if(m.classList.contains('on')) return closeMenu(); renderMenu(); m.classList.add('on'); };
 document.addEventListener('click',e=>{ if(!e.target.closest('#moreMenu')&&!e.target.closest('#moreBtn')) closeMenu(); });
-let delArm=0;
+let delArm=0; const DEL_LABEL='Устгахаас өмнө';
 $('#moreMenu').onclick=async e=>{
   const s=e.target.closest('[data-set]'); if(s){ const [k,val]=s.dataset.set.split(':'); S.view[k]=val; applyView(); renderMenu(); return; }
   const b=e.target.closest('[data-a]'); if(!b) return; const a=b.dataset.a; const c=curCh();
@@ -1421,13 +1456,18 @@ $('#moreMenu').onclick=async e=>{
     if(!c) return;
     if(now()-delArm>3000){ delArm=now(); b.textContent='⚠ Дахин дарж баталгаажуул'; return; }
     delArm=0; closeMenu();
-    try{ await saveVersion(c.id,{text:c.text||'',title:c.title||''},'Устгахаас өмнө'); await nRef('/chapters/'+c.id).delete(); await nRef('/chats/'+c.id).delete(); S.chapterId=null; toast('Бүлэг устгагдлаа — хувилбарын түүхэнд хадгалагдсан'); }catch(err){ toast('Устгаж чадсангүй'); }
+    if(S.lockCh===c.id) return toast('Claude бичиж дуустал түр хүлээнэ үү');
+    const keep={}; ['num','canon','branch','summary','status','stage','pov','tags','goal','createdAt'].forEach(k=>{ if(c[k]!==undefined) keep[k]=c[k]; });
+    const snap={text:$('#chText')?$('#chText').value:c.text||'',title:$('#chTitle').value.trim()||c.title||''};
+    if(!await saveVersion(c.id,snap,DEL_LABEL,S.novelId,{meta:keep})) return toast('Нөөц хувь хадгалагдсангүй тул устгасангүй. Дахин оролдоно уу');
+    try{ S.dirty=false; clearTimeout(saveT); pend.delete(pKey(S.novelId,c.id)); await nRef('/chapters/'+c.id).delete(); S.chapterId=null; await nRef('/chats/'+c.id).delete(); toast('Бүлэг устгагдлаа. ⋯ → Устгасан бүлгүүд дотроос сэргээнэ'); }catch(err){ toast('Устгаж чадсангүй'); }
     return;
   }
   closeMenu();
   if(a==='focus'){ S.view.focus=true; applyView(); toast('Төвлөрөх горим — Esc эсвэл баруун дээд товчоор гарна'); }
-  if(a==='ver-save'&&c){ if(S.dirty) await flushSave(); await saveVersion(c.id,{text:$('#chText').value,title:$('#chTitle').value},'Гараар хадгалсан'); toast('Хувилбар хадгалагдлаа'); }
+  if(a==='ver-save'&&c){ if(S.dirty) await flushSave(); const ok=await saveVersion(c.id,{text:$('#chText').value,title:$('#chTitle').value},'Гараар хадгалсан'); toast(ok?'Хувилбар хадгалагдлаа':'Хувилбар хадгалж чадсангүй'); }
   if(a==='ver-list') openVersions();
+  if(a==='trash') openTrash();
   if(a==='board') openBoard();
   if(a==='copy') $('#copyAllBtn').click();
   if(a==='canon') $('#closeChBtn').click();
@@ -1454,11 +1494,13 @@ function updateGoal(){
   const g=parseInt($('#pGoal')?.value)||0, w=words($('#chText')?.value); if(!$('#pBar')) return;
   const p=g?Math.min(100,Math.round(w/g*100)):0; $('#pBar').style.width=p+'%'; $('#pPct').textContent=g?`${w}/${g}`:`${w} үг`;
 }
-let propT, propData={};
+const propQ={}, propT={}; // бүлэг бүрд тусдаа: нэгийнх нь шошго нөгөөд нь орохгүй
 function saveProp(d,debounced){
-  const id=S.chapterId; if(!id) return; Object.assign(propData,d); clearTimeout(propT);
-  const go=async()=>{ const data=propData; propData={}; try{ await nRef('/chapters/'+id).update(data); }catch(e){ toast('Хадгалж чадсангүй'); } };
-  if(debounced) propT=setTimeout(go,900); else go();
+  const id=S.chapterId, nid=S.novelId; if(!id) return; const k=pKey(nid,id);
+  propQ[k]=Object.assign(propQ[k]||{},d); clearTimeout(propT[k]);
+  const go=async()=>{ const data=propQ[k]; delete propQ[k]; if(!data) return;
+    try{ await S.db.doc(`novels/${nid}/chapters/${id}`).update(data); }catch(e){ propQ[k]=Object.assign(data,propQ[k]); toast('Хадгалж чадсангүй'); } };
+  if(debounced) propT[k]=setTimeout(go,900); else go();
 }
 
 /* ---- самбар (Notion board view) ---- */
@@ -1506,12 +1548,12 @@ function jumpTo(i,len){
 }
 
 /* ---- хувилбарын түүх (Notion page history) ---- */
-async function saveVersion(chId,{text,title},label){
-  if(!S.novelId||!chId) return;
-  try{ await S.db.collection(`novels/${S.novelId}/versions`).add({chId,title:title||'',text:text||'',label,words:words(text),ts:now()}); }catch(e){}
+async function saveVersion(chId,{text,title},label,nid=S.novelId,extra){
+  if(!nid||!chId) return false;
+  try{ await S.db.collection(`novels/${nid}/versions`).add({chId,title:title||'',text:text||'',label,words:words(text),ts:now(),...extra}); return true; }catch(e){ return false; }
 }
 const lastAuto={};
-function autoVersion(chId,snap,label){ if(now()-(lastAuto[chId]||0) < 20*60*1000) return; lastAuto[chId]=now(); saveVersion(chId,snap,label); }
+function autoVersion(chId,snap,label,nid){ if(now()-(lastAuto[chId]||0) < 20*60*1000) return; lastAuto[chId]=now(); saveVersion(chId,snap,label,nid); }
 async function openVersions(){
   const c=curCh(); if(!c) return;
   openModal(`<div class="mh"><h3>Хувилбарын түүх</h3><div class="hint">${esc(c.title||chLabel(c))}</div></div><div class="mb"><div class="hint"><span class="dots">Ачаалж байна</span></div></div><div class="mf"><button class="btn" onclick="closeModal()">Хаах</button></div>`);
@@ -1522,9 +1564,30 @@ async function openVersions(){
   $('#modal .mb').onclick=e=>{ const el=e.target.closest('.sr'); if(!el) return; const v=list[+el.dataset.j];
     openModal(`<div class="mh"><h3>${fmtT(v.ts)}</h3><div class="hint">${esc(v.label||'')} · ${v.words||0} үг</div></div><div class="mb"><pre class="vprev">${esc(v.text)}</pre></div><div class="mf"><button class="btn" id="vBack">← Буцах</button><button class="btn red" id="vRestore">Энэ хувилбарыг сэргээх</button></div>`);
     $('#vBack').onclick=openVersions;
-    $('#vRestore').onclick=async()=>{ const cur={text:$('#chText').value,title:$('#chTitle').value};
+    $('#vRestore').onclick=async()=>{ if(S.lockCh===c.id) return toast('Claude бичиж дуустал түр хүлээнэ үү'); const cur={text:$('#chText').value,title:$('#chTitle').value};
       await saveVersion(c.id,cur,'Сэргээхийн өмнө'); (S.undo[c.id] ||= []).push(cur);
       $('#chText').value=v.text; $('#chTitle').value=v.title||cur.title; S.dirty=true; growEd(); await flushSave(); renderEditor(true); closeModal(); toast('Хувилбар сэргээгдлээ'); };
+  };
+}
+
+/* ---- устгасан бүлгүүдийг сэргээх ---- */
+async function openTrash(){
+  if(!S.novelId) return;
+  openModal(`<div class="mh"><h3>Устгасан бүлгүүд</h3></div><div class="mb"><div class="hint"><span class="dots">Ачаалж байна</span></div></div><div class="mf"><button class="btn" onclick="closeModal()">Хаах</button></div>`);
+  let list=[];
+  try{ const r=await S.db.collection(`novels/${S.novelId}/versions`).where('label','==',DEL_LABEL).orderBy('ts','desc').limit(60).get(); list=r.docs.map(d=>({id:d.id,...d.data()})); }
+  catch(e){ $('#modal .mb').innerHTML='<div class="hint">Ачаалж чадсангүй.</div>'; return; }
+  const seen=new Set(); list=list.filter(v=>!S.chapters.some(c=>c.id===v.chId) && !seen.has(v.chId) && seen.add(v.chId));
+  const fmtT=t=>new Date(t).toLocaleString('mn-MN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  $('#modal .mb').innerHTML = list.map((v,j)=>`<div class="sr" data-j="${j}"><small>${fmtT(v.ts)} · устгасан</small><div>${esc(v.title||'Нэргүй')} · ${v.words||0} үг</div></div>`).join('') || '<div class="hint">Устгасан бүлэг алга.</div>';
+  $('#modal .mb').onclick=e=>{ const el=e.target.closest('.sr'); if(!el) return; const v=list[+el.dataset.j];
+    openModal(`<div class="mh"><h3>${esc(v.title||'Нэргүй')}</h3><div class="hint">${fmtT(v.ts)} · ${v.words||0} үг</div></div><div class="mb"><pre class="vprev">${esc(v.text)}</pre></div><div class="mf"><button class="btn" id="vBack">← Буцах</button><button class="btn red" id="vRestore">Бүлгийг сэргээх</button></div>`);
+    $('#vBack').onclick=openTrash;
+    $('#vRestore').onclick=async()=>{ $('#vRestore').disabled=true;
+      const m=v.meta||{}, canon=m.canon!==false, taken=S.chapters.filter(c=>isCanon(c)===canon);
+      const num=m.num&&!taken.some(c=>c.num===m.num)?m.num:taken.reduce((a,c)=>Math.max(a,c.num||0),0)+1;
+      try{ await nRef('/chapters/'+v.chId).set({status:'draft',summary:'',createdAt:now(),...m,num,canon,title:v.title||'',text:v.text||'',updatedAt:now()}); closeModal(); go('ch-'+v.chId); toast('Бүлэг сэргээгдлээ'); }
+      catch(e){ $('#vRestore').disabled=false; toast('Сэргээж чадсангүй'); } };
   };
 }
 
@@ -1637,7 +1700,8 @@ async function runInlineAI(instr, insert){
   if(S.dirty) await flushSave();
   const s=S.bar.s, e=insert?S.bar.s:S.bar.e, v=ta.value;
   const before=v.slice(0,s), sel=v.slice(s,e), after=v.slice(e);
-  const base={text:v,title:$('#chTitle').value};
+  const base={text:v,title:$('#chTitle').value}, nid=S.novelId, here=()=>S.novelId===nid && S.chapterId===c.id;
+  S.lockCh=c.id; ta.readOnly=$('#chTitle').readOnly=true;
   S.bar.busy=true; setBusy(true); S.bar.mode='busy';
   const b=barEl(); b.className='aibar on'; b.innerHTML=`<span class="lbl"><span class="writing"></span>CLAUDE БИЧИЖ БАЙНА</span><button data-stop="1">■ Зогсоох</button>`; placeBar();
   const prompt=`Чи «${novelTitle()}» зохиолын хамтран зохиогч Claude. Монгол хэлээр, кирилл үсгээр бичнэ.
@@ -1657,15 +1721,17 @@ ${after.slice(0,1500)||'(төгсгөл)'}
   S.ctl=new AbortController(); let out='', ok=false;
   const lead = insert && before && !/\s$/.test(before) ? ' ' : '';
   try{
-    const res=await S.sample(prompt,{...MODES[MODE],cache:false,signal:S.ctl.signal,onText:({text})=>{ out=text; ta.value=before+lead+out+after; growEd(); updateMeta(); }});
+    const res=await S.sample(prompt,{...MODES[MODE],cache:false,signal:S.ctl.signal,onText:({text})=>{ out=text; if(!here()) return; ta.value=before+lead+out+after; growEd(); updateMeta(); }});
     out=(res.text||out).replace(/^\s*[«"“]|[»"”]\s*$/g,'').trim(); ok=!!out;
   }catch(err){ if(err.code!=='cancelled') toast(err.code==='rate_limited'?'Хэрэглээний хязгаар — жаахан хүлээгээрэй':'Claude хариулж чадсангүй — дахин оролдоорой'); }
-  if(ok && S.chapterId===c.id){
+  S.lockCh=null; ta.readOnly=$('#chTitle').readOnly=false;
+  if(ok && here()){
     ta.value=before+lead+out+after; (S.undo[c.id] ||= []).push(base); autoVersion(c.id,base,'Claude засахаас өмнө');
     S.dirty=true; growEd(); await flushSave(); renderEditor(true);
     try{ ta.setSelectionRange(s+lead.length,s+lead.length+out.length); }catch(e){}
     ta.classList.remove('flash'); void ta.offsetWidth; ta.classList.add('flash'); toast('Claude '+(insert?'бичлээ':'засав')+' — ↶ Буцаах боломжтой');
-  } else if(S.chapterId===c.id){ ta.value=base.text; growEd(); updateMeta(); }
+  } else if(ok){ (S.undo[c.id] ||= []).push(base); autoVersion(c.id,base,'Claude засахаас өмнө',nid); await queueSave(nid,c.id,before+lead+out+after,base.title); toast(chLabel(c)+' дээр Claude-ын бичсэн хэсэг хадгалагдлаа'); }
+  else if(here()){ ta.value=base.text; growEd(); updateMeta(); }
   S.ctl=null; setBusy(false); S.bar.busy=false; S.bar.mode=null; hideBar();
 }
 
@@ -1705,6 +1771,7 @@ function setView(v){
 function route(){
   const h=decodeURIComponent(location.hash.slice(1))||'home';
   if(h.startsWith('ch-')){ const id=h.slice(3); if(S.chapters.find(c=>c.id===id) && S.chapterId!==id) selectChapter(id,true); else if(!S.chapters.length) S.pendingCh=id; setView('chapter'); return; }
+  if(S.noteDirty) saveNote();
   if(h.startsWith('note-')){ S.noteId=h.slice(5); renderNote(true); setView('note'); return; }
   if(h.startsWith('char-')){ const id=h.slice(5); const changed=S.charId!==id; S.charId=id; setView('char'); renderCharPage(changed||true); document.querySelector('.charview').scrollTop=0; return; }
   if(h==='files' && !mobile()) return setView('home');
@@ -1797,6 +1864,7 @@ function renderNote(force){
     if($('#nTitle').value!==(n.title||'')) $('#nTitle').value=n.title||'';
     if($('#nText').value!==(n.text||'')) $('#nText').value=n.text||'';
   }
+  $('#nText').readOnly=$('#nTitle').readOnly=S.lockNote===n.id;
   $('#nFolder').innerHTML=folders().map(f=>`<option ${f===noteFolder(n)?'selected':''}>${esc(f)}</option>`).join('');
   $('#nCrumb').innerHTML=folderIcon(noteFolder(n))+(isChar(n)?` <a class="btn sm ghost" data-go="char-${esc(n.id)}">← Дүрийн хуудас</a>`:'');
   const edit=S.noteMode==='edit';
@@ -1907,11 +1975,15 @@ ${snips||'(дурдагдаагүй)'}
 
 ДААЛГАВАР: Энэ wiki тэмдэглэлийг бөглөж, дэлгэрүүл. Хэрэглэгчийн бичсэнийг хадгал. Canon-оос гарсан мэдээллийг үнэн гэж бич; өөрийн санал болгож буй зүйлийн ард (санал) гэж тэмдэглэ. Бусад дүр, газар, үйл явдлыг [[Нэр]] хэлбэрээр холбо (мэдлэгийн санд байгаа нэрсийг яг тэр хэлбэрээр). Markdown (## гарчиг, - жагсаалт, **тод**) ашигла. ЗӨВХӨН тэмдэглэлийн бүтэн шинэ текстийг буцаа — тайлбар бүү нэм.`;
   if(S.noteMode!=='edit') setNoteMode('edit');
+  const nid=S.novelId, here=()=>S.novelId===nid && curNote()?.id===n.id && document.body.dataset.view==='note'; let full='';
+  S.lockNote=n.id; t.readOnly=$('#nTitle').readOnly=true;
   setBusy(true); $('#nAI').disabled=true; $('#nAI').innerHTML='<span class="writing"></span>Бичиж байна…'; S.ctl=new AbortController(); let ok=false;
-  try{ const res=await S.sample(prompt,{...MODES[MODE],cache:false,signal:S.ctl.signal,onText:({text})=>{ t.value=text; autoGrowNote(); }}); t.value=(res.text||t.value).trim(); ok=true; }
+  try{ const res=await S.sample(prompt,{...MODES[MODE],cache:false,signal:S.ctl.signal,onText:({text})=>{ full=text; if(here()){ t.value=text; autoGrowNote(); } }}); full=(res.text||full).trim(); ok=!!full; }
   catch(e){ if(e.code!=='cancelled') toast('Claude хариулж чадсангүй — дахин оролдоорой'); }
-  if(ok){ S.noteUndo={id:n.id,text:base}; S.noteDirty=true; await saveNote(); toast('Claude бөглөлөө — «↶» дарж буцаана'); $('#nUndo').style.display=''; }
-  else t.value=base;
+  S.lockNote=null; t.readOnly=$('#nTitle').readOnly=false;
+  if(ok && here()){ t.value=full; S.noteUndo={id:n.id,text:base}; S.noteDirty=true; await saveNote(); toast('Claude бөглөлөө. «↶» дарж буцаана'); $('#nUndo').style.display=''; }
+  else if(ok){ try{ await S.db.doc(`novels/${nid}/knowledge/${n.id}`).update({text:full,updatedAt:now()}); S.noteUndo={id:n.id,text:base}; toast(`«${title||'Тэмдэглэл'}» тэмдэглэлийг Claude бөглөлөө`); }catch(e){ toast('Хадгалж чадсангүй'); } }
+  else if(here()) t.value=base;
   S.ctl=null; setBusy(false); $('#nAI').disabled=false; $('#nAI').textContent='✦ Claude-аар бөглөх'; renderNote(true);
 };
 $('#nUndo').onclick=async()=>{ const u=S.noteUndo, n=curNote(); if(!u||!n||u.id!==n.id) return; $('#nText').value=u.text; S.noteUndo=null; $('#nUndo').style.display='none'; S.noteDirty=true; await saveNote(); renderNote(true); toast('Буцаалаа'); };
@@ -1920,7 +1992,7 @@ $('#nUndo').onclick=async()=>{ const u=S.noteUndo, n=curNote(); if(!u||!n||u.id!
 function renderHome(){
   const el=$('#homeBody'); if(!el) return;
   const nv=S.novels.find(n=>n.id===S.novelId);
-  if(!nv){ el.innerHTML=`<div class="empty" style="margin-top:8vh"><img src="logo.webp" alt=""><h2>Анхны ертөнцөө бүтээх үү?</h2>${esc(S.emptyMsg||'Бүлэг бүр өөрийн чаттай, бүгд нэг Project-ийг хуваалцана. Canon ба non-canon тусдаа, wiki тэмдэглэлүүд [[холбоос]]-оор холбогдоно.')}<br><br><button class="btn red" onclick="openNovelModal()">+ Шинэ ертөнц</button></div>`; return; }
+  if(!nv){ el.innerHTML=`<div class="empty" style="margin-top:8vh"><img src="logo.webp" alt="" onerror="this.remove()"><h2>${S.db?'Анхны ертөнцөө бүтээх үү?':'Зохиолын өрөө'}</h2>${esc(S.emptyMsg||'Бүлэг бүр өөрийн чаттай, бүгд нэг Project-ийг хуваалцана. Canon ба non-canon тусдаа, wiki тэмдэглэлүүд [[холбоос]]-оор холбогдоно.')}${S.db?'<br><br><button class="btn red" onclick="openNovelModal()">+ Шинэ ертөнц</button>':''}</div>`; return; }
   const canon=S.chapters.filter(isCanon), nc=S.chapters.filter(c=>!isCanon(c));
   const total=canon.reduce((s,c)=>s+words(c.text),0);
   const last=[...S.chapters].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))[0];
@@ -1931,7 +2003,7 @@ function renderHome(){
   const ago=t=>{ if(!t) return ''; const m=Math.round((now()-t)/60000); return m<1?'дөнгөж сая':m<60?m+' мин өмнө':m<1440?Math.round(m/60)+' цагийн өмнө':Math.round(m/1440)+' өдрийн өмнө'; };
   el.innerHTML=`
   <section class="hero">
-    <img src="logo.webp" alt="" class="hlogo">
+    <img src="logo.webp" alt="" class="hlogo" onerror="this.remove()">
     <div class="htxt"><div class="hkick">${esc(nv.genre||'Зохиол')}</div><h1>${esc(nv.title)}</h1><p>${esc(((S.bible||{}).premise||'').slice(0,260))}${((S.bible||{}).premise||'').length>260?'…':''}</p></div>
   </section>
   <section class="stats">
@@ -2587,7 +2659,8 @@ function deleteWorld(n){
 }
 
 applyWorldLook();
-window.addEventListener('beforeunload',()=>{ if(S.dirty) flushSave(); if(S.noteDirty) saveNote(); });
+window.addEventListener('beforeunload',e=>{ flushAll(); if(pend.size){ e.preventDefault(); e.returnValue=''; } });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushAll(); });
 route();
 </script>
 </body>
